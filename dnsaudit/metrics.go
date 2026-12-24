@@ -27,6 +27,10 @@ var (
 		Name: "coredns_dnsaudit_last_reload_success_timestamp_seconds",
 		Help: "Unix time of the last successful policy reload check.",
 	}, []string{"source"})
+	hageziIndexBytes = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "coredns_dnsaudit_hagezi_index_bytes",
+		Help: "Logical bytes of the active compact HaGeZi index, excluding Go allocation overhead.",
+	})
 	nextHaGeZiReload = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "coredns_dnsaudit_hagezi_next_reload_timestamp_seconds",
 		Help: "Unix time of the next scheduled daily HaGeZi refresh; zero if not scheduled.",
@@ -34,5 +38,5 @@ var (
 )
 
 func init() {
-	prometheus.MustRegister(blockedQueries, policyMatches, policyEnabled, ruleCount, reloads, lastReload, nextHaGeZiReload)
+	prometheus.MustRegister(blockedQueries, policyMatches, policyEnabled, ruleCount, reloads, lastReload, hageziIndexBytes, nextHaGeZiReload)
 }

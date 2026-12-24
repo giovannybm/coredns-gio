@@ -18,6 +18,7 @@
         block {$DNS_BLOCKLIST}
         enabled_file {$DNS_POLICY_ENABLED_FILE}
         hagezi {$HAGEZI_SOURCE}
+        hagezi_cache {$HAGEZI_CACHE}
         bootstrap_dns {$HAGEZI_BOOTSTRAP_DNS}
         local_reload {$DNS_POLICY_RELOAD}
         hagezi_reload {$HAGEZI_RELOAD}

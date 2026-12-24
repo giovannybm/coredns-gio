@@ -2,6 +2,7 @@ package dnsaudit
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -24,7 +25,7 @@ type localRules struct{ allow, block domains }
 type policy struct {
 	enabled atomic.Bool
 	local   atomic.Pointer[localRules]
-	hagezi  atomic.Pointer[domains]
+	hagezi  atomic.Pointer[domainIndex]
 }
 
 func (p *policy) match(qname string) (source, rule string) {
@@ -107,22 +108,31 @@ func (p *policy) reloadLocal(allowPath, blockPath string) error {
 }
 
 func (p *policy) reloadHaGeZi(ctx context.Context, client *http.Client, source string) error {
-	var rules domains
+	var idx *domainIndex
 	var err error
 	if strings.HasPrefix(source, "https://") {
-		rules, err = downloadRules(ctx, client, source)
+		idx, err = downloadIndex(ctx, client, source)
 	} else {
-		rules, err = readRulesFile(source)
+		var f *os.File
+		f, err = os.Open(source)
+		if err == nil {
+			defer f.Close()
+			idx, err = buildDomainIndex(f)
+		}
 	}
 	if err != nil {
 		return err
 	}
-	if len(rules) == 0 {
-		return fmt.Errorf("HaGeZi list is empty; use hagezi off to disable the source")
+	if !idx.same(p.hagezi.Load()) {
+		p.setHaGeZi(idx)
 	}
-	p.hagezi.Store(&rules)
-	ruleCount.WithLabelValues("hagezi").Set(float64(len(rules)))
 	return nil
+}
+
+func (p *policy) setHaGeZi(idx *domainIndex) {
+	p.hagezi.Store(idx)
+	ruleCount.WithLabelValues("hagezi").Set(float64(len(idx.offsets)))
+	hageziIndexBytes.Set(float64(idx.size()))
 }
 
 func newListClient(bootstrap string) *http.Client {
@@ -143,7 +153,7 @@ func newListClient(bootstrap string) *http.Client {
 	}
 }
 
-func downloadRules(ctx context.Context, client *http.Client, source string) (domains, error) {
+func downloadIndex(ctx context.Context, client *http.Client, source string) (*domainIndex, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
 	if err != nil {
 		return nil, err
@@ -156,7 +166,7 @@ func downloadRules(ctx context.Context, client *http.Client, source string) (dom
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HaGeZi download: HTTP %d", res.StatusCode)
 	}
-	return parseRules(res.Body)
+	return buildDomainIndex(res.Body)
 }
 
 func readRulesFile(path string) (domains, error) {
@@ -183,23 +193,44 @@ func ValidateList(in io.Reader) error {
 
 func parseRules(in io.Reader) (domains, error) {
 	rules := make(domains)
+	if err := scanRules(in, func(rule []byte) error {
+		rules[dns.Fqdn(string(rule))] = struct{}{}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return rules, nil
+}
+
+// add receives a slice of the scanner buffer; callers must copy anything retained.
+func scanRules(in io.Reader, add func([]byte) error) error {
 	limited := &io.LimitedReader{R: in, N: maxListBytes + 1}
 	s := bufio.NewScanner(limited)
 	for line := 1; s.Scan(); line++ {
-		rule, _, _ := strings.Cut(s.Text(), "#")
-		rule = strings.ToLower(strings.TrimSpace(rule))
-		if rule == "" {
+		rule := s.Bytes()
+		if comment := bytes.IndexByte(rule, '#'); comment >= 0 {
+			rule = rule[:comment]
+		}
+		rule = bytes.TrimSpace(rule)
+		if len(rule) == 0 {
 			continue
 		}
-		if !validRule(rule) {
-			return nil, fmt.Errorf("line %d: invalid domain %q (use one ASCII DNS name per line)", line, rule)
+		for i, c := range rule {
+			if c >= 'A' && c <= 'Z' {
+				rule[i] = c + ('a' - 'A')
+			}
 		}
-		rules[dns.Fqdn(rule)] = struct{}{}
+		if !validRule(string(rule)) {
+			return fmt.Errorf("line %d: invalid domain %q (use one ASCII DNS name per line)", line, rule)
+		}
+		if err := add(rule); err != nil {
+			return fmt.Errorf("line %d: %w", line, err)
+		}
 	}
 	if limited.N == 0 {
-		return nil, fmt.Errorf("list exceeds %d bytes", maxListBytes)
+		return fmt.Errorf("list exceeds %d bytes", maxListBytes)
 	}
-	return rules, s.Err()
+	return s.Err()
 }
 
 func validRule(s string) bool {

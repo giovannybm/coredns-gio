@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -23,8 +24,11 @@ func TestPrecedenceAndInvalidLocalReload(t *testing.T) {
 	write(allow, "allow.example.test\n")
 	write(block, "manual.example.test\n")
 	p := &policy{}
-	remote := domains{"example.test.": {}}
-	p.hagezi.Store(&remote)
+	remote, err := buildDomainIndex(strings.NewReader("example.test\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.hagezi.Store(remote)
 	if err := p.reloadLocal(allow, block); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +87,7 @@ func TestHaGeZiRefreshRetainsLastValidList(t *testing.T) {
 		if i == 3 {
 			want = "second.test."
 		}
-		if rules := p.hagezi.Load(); rules == nil || len(*rules) != 1 || rules.match(want) != want {
+		if rules := p.hagezi.Load(); rules == nil || len(rules.offsets) != 1 || rules.match(want) != want {
 			t.Fatalf("step %d: expected last good list with %s, got %v", i, want, rules)
 		}
 	}

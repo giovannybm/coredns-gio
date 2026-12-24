@@ -29,6 +29,7 @@ ENV ZIPKIN_ENDPOINT=http://127.0.0.1:9411/api/v2/spans \
     DNS_POLICY_ENABLED_FILE=/etc/coredns/enabled.txt \
     DNS_POLICY_RELOAD=5s \
     HAGEZI_SOURCE=https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt \
+    HAGEZI_CACHE=off \
     HAGEZI_BOOTSTRAP_DNS=1.1.1.1:53 \
     HAGEZI_RELOAD=8h \
     HAGEZI_AT=off \

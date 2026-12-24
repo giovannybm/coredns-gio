@@ -26,6 +26,8 @@ lab.example.test:53 {
         block /etc/coredns/block.txt
         enabled_file /etc/coredns/enabled.txt
         hagezi https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt
+        # Opcional, en un directorio persistente y escribible:
+        # hagezi_cache /var/cache/dnsaudit/hagezi.bin
         bootstrap_dns 1.1.1.1:53
         local_reload 5s
         hagezi_at 03:30

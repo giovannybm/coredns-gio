@@ -19,6 +19,7 @@ func init() { plugin.Register(name, setup) }
 
 type options struct {
 	block, allow, enabledFile, hagezi, bootstrap, output string
+	hageziCache                                          string
 	localInterval, fetchInterval                         time.Duration
 	daily                                                *dailySchedule
 }
@@ -55,6 +56,7 @@ func setup(c *caddy.Controller) error {
 		ctx, cancel := context.WithCancel(context.Background())
 		stop = cancel
 		ruleCount.WithLabelValues("hagezi").Set(0)
+		hageziIndexBytes.Set(0)
 		nextHaGeZiReload.Set(0)
 		if o.localInterval > 0 {
 			switchState, localState := reloadMonitor{source: "switch"}, reloadMonitor{source: "local"}
@@ -75,10 +77,32 @@ func setup(c *caddy.Controller) error {
 			}
 			workers.Go(func() {
 				state := reloadMonitor{source: "hagezi"}
+				cacheWrites := reloadMonitor{source: "hagezi_cache_write"}
+				cacheCurrent := false
+				if o.hageziCache != "off" {
+					idx, err := loadIndexCache(o.hageziCache, o.hagezi)
+					if err == nil {
+						p.setHaGeZi(idx)
+						cacheCurrent = true
+						logger.Infof("loaded HaGeZi cache: %d domains", len(idx.offsets))
+					} else if !os.IsNotExist(err) {
+						logger.Warningf("ignoring invalid HaGeZi cache: %v", err)
+					}
+				}
 				check := func() {
+					before := p.hagezi.Load()
 					err := p.reloadHaGeZi(ctx, client, o.hagezi)
-					if ctx.Err() == nil {
-						state.record(err)
+					if ctx.Err() != nil {
+						return
+					}
+					state.record(err)
+					if err == nil && o.hageziCache != "off" {
+						idx := p.hagezi.Load()
+						if !cacheCurrent || idx != before {
+							err := saveIndexCache(o.hageziCache, o.hagezi, idx)
+							cacheCurrent = err == nil
+							cacheWrites.record(err)
+						}
 					}
 				}
 				if o.daily != nil {
@@ -109,7 +133,7 @@ func setup(c *caddy.Controller) error {
 }
 
 func parseOptions(c *caddy.Controller) (options, error) {
-	o := options{output: "stdout", hagezi: "off", bootstrap: "1.1.1.1:53"}
+	o := options{output: "stdout", hagezi: "off", hageziCache: "off", bootstrap: "1.1.1.1:53"}
 	at, zone := "off", "UTC"
 	if !c.Next() {
 		return o, c.ArgErr()
@@ -135,6 +159,8 @@ func parseOptions(c *caddy.Controller) (options, error) {
 				o.enabledFile = val
 			case "hagezi":
 				o.hagezi = val
+			case "hagezi_cache":
+				o.hageziCache = val
 			case "hagezi_at":
 				at = val
 			case "hagezi_timezone":
@@ -186,6 +212,16 @@ func parseOptions(c *caddy.Controller) (options, error) {
 	if o.bootstrap != "system" {
 		if addr, err := netip.ParseAddrPort(o.bootstrap); err != nil || addr.Port() == 0 {
 			return o, c.Err("bootstrap_dns must be system or an IP:port")
+		}
+	}
+	if o.hageziCache != "off" {
+		if !filepath.IsAbs(o.hageziCache) {
+			return o, c.Err("hagezi_cache must be an absolute path or off")
+		}
+		for _, path := range []string{o.allow, o.block, o.enabledFile, o.hagezi, o.output, c.File()} {
+			if abs, err := filepath.Abs(path); err == nil && abs == filepath.Clean(o.hageziCache) {
+				return o, c.Err("hagezi_cache must not overwrite a configuration, list or log file")
+			}
 		}
 	}
 	daily, err := parseDaily(at, zone)

@@ -48,9 +48,15 @@ La precedencia es **[`allow.txt`](allow.txt) → [`block.txt`](block.txt) → Ha
 
 - **Desactivar sin reiniciar:** pon `false` en [`enabled.txt`](enabled.txt); vuelve a `true` para reactivar. Los logs, las métricas, las trazas y el plugin `warnlist` siguen funcionando.
 - **Cambios locales:** se revisan cada 5 s por defecto. Monta el directorio y reemplaza los archivos de forma atómica (escribe en un temporal del mismo directorio y renómbralo). Un archivo inválido no reemplaza la última política válida. El interruptor se lee independientemente de las listas.
-- **HaGeZi:** se descarga **Multi LIGHT** al arrancar y, por defecto, cada 8 h, en segundo plano. Puedes reemplazar ese intervalo por una hora fija diaria. Hasta la primera descarga válida se aplican solo las listas manuales. Si una actualización falla se conserva la última copia **en memoria**; no persiste tras reiniciar CoreDNS. Puedes apuntar a otro archivo `*-onlydomains.txt` por HTTPS, montar una copia local (recarga cada 5 s), o usar `HAGEZI_SOURCE=off` para usar solo las reglas manuales. Límite por archivo: 32 MiB.
+- **HaGeZi:** se descarga **Multi LIGHT** al arrancar y, por defecto, cada 8 h, en segundo plano. Puedes reemplazar ese intervalo por una hora fija diaria y apuntar a otro archivo `*-onlydomains.txt` por HTTPS, a una copia local (recarga cada 5 s), o poner `HAGEZI_SOURCE=off`. Si una actualización falla, conserva la última versión válida. Sin caché en disco, al arrancar solo aplica las reglas manuales hasta la primera descarga válida. Límite del archivo de entrada: 32 MiB; límite del índice: 32 MiB de nombres y dos millones de posiciones.
 
 Los resolvers DNS de ejemplo son `1.1.1.1` y `1.0.0.1`; no apuntes a uno que reenvíe a este CoreDNS. Para HaGeZi remoto, permite HTTPS hacia el servidor de la lista y DNS hacia `HAGEZI_BOOTSTRAP_DNS`; usa `system` solo si el DNS del contenedor no apunta a sí mismo.
+
+### Índice compacto y caché opcional
+
+HaGeZi se consulta directamente en un índice binario compacto (nombres juntos y posiciones de 32 bits ordenadas para búsqueda exacta por sufijo). No hay falsos positivos ni cambio de precedencia, y no necesitas convertir tu lista de texto. `coredns_dnsaudit_hagezi_index_bytes` mide el tamaño lógico del índice, no el RSS ni el pico de actualización. Durante la actualización conviven el índice viejo y el nuevo.
+
+Para arrancar con la última lista válida aun sin Internet, monta un directorio **persistente y escribible** y define `HAGEZI_CACHE=/var/cache/dnsaudit/hagezi.bin`. Si usas un Corefile personalizado, añade `hagezi_cache /var/cache/dnsaudit/hagezi.bin` dentro de `dnsaudit`. CoreDNS crea el archivo mediante reemplazo atómico tras cargar una lista válida y evita reescribirlo si el índice no cambió. Valida la integridad del archivo y no reutiliza la caché para una URL o ruta diferente. Las descargas siguen funcionando aunque no se pueda guardar en disco. `HAGEZI_CACHE=off` (predeterminado) usa el índice compacto sin persistirlo.
 
 ### Programar una descarga diaria
 
@@ -116,6 +122,7 @@ No se instala ningún servicio adicional. Define las variables con `/container/e
 | `DNS_POLICY_ENABLED_FILE` | `/etc/coredns/enabled.txt` | Interruptor `true`/`false` del bloqueo. |
 | `DNS_POLICY_RELOAD` | `5s` | Intervalo para el interruptor y las listas locales. |
 | `HAGEZI_SOURCE` | URL HTTPS de Multi LIGHT | HTTPS, ruta absoluta a una lista local, u `off`. |
+| `HAGEZI_CACHE` | `off` | Ruta absoluta opcional para guardar y recuperar el índice binario. |
 | `HAGEZI_BOOTSTRAP_DNS` | `1.1.1.1:53` | Resolver para descargar HaGeZi; acepta `IP:puerto` o `system`. |
 | `HAGEZI_RELOAD` | `8h` | Intervalo de actualización por HTTPS cuando no hay horario diario. |
 | `HAGEZI_AT` | `off` | Hora fija diaria `HH:MM` para descargar por HTTPS, u `off` para usar el intervalo. |
