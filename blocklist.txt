@@ -1,0 +1,3 @@
+# Un dominio por línea. Cada regla incluye el dominio y sus subdominios.
+# Ejemplo reservado para probar; añade aquí tus reglas reales.
+blocked.test

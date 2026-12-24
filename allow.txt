@@ -1,0 +1,2 @@
+# Un dominio por línea. Tiene prioridad sobre block.txt y HaGeZi.
+# Incluye también los subdominios del nombre listado.

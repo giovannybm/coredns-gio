@@ -1,0 +1,3 @@
+# Un dominio por línea. Incluye también sus subdominios.
+# Ejemplo reservado: reemplaza o agrega tus propios dominios.
+blocked.test

@@ -1,0 +1,47 @@
+lab.example.test:53 {
+    log
+    errors
+    template IN A {
+        answer "{{ .Name }} 60 IN A 192.0.2.10"
+    }
+    template IN AAAA {
+        rcode NOERROR
+    }
+}
+
+.:53 {
+    errors
+    reload 30s
+    health :8080
+    prometheus :9153
+
+    metadata
+    trace zipkin {$ZIPKIN_ENDPOINT} {
+        every {$TRACE_EVERY}
+        service {$TRACE_SERVICE}
+    }
+
+    dnsaudit {
+        allow /etc/coredns/allow.txt
+        block /etc/coredns/block.txt
+        enabled_file /etc/coredns/enabled.txt
+        hagezi https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt
+        bootstrap_dns 1.1.1.1:53
+        local_reload 5s
+        hagezi_at 03:30
+        hagezi_timezone America/Bogota
+        log {$DNS_AUDIT_LOG}
+    }
+
+    # Usa hosts solo para registros manuales que quieras resolver aquí.
+    # Un bloqueo 0.0.0.0 en hosts sigue aplicándose aunque el dominio esté en allow.txt.
+    # hosts /etc/coredns/blocklist.hosts {
+    #     fallthrough
+    # }
+    forward . tls://1.1.1.1 tls://1.0.0.1 {
+        tls /etc/ssl/certs/ca-certificates.crt
+        tls_servername cloudflare-dns.com
+        health_check 30s
+    }
+    cache 3600
+}

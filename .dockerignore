@@ -1,0 +1,13 @@
+*
+!Dockerfile
+!go.mod
+!go.sum
+!main.go
+!dnsaudit/
+!dnsaudit/*.go
+!Corefile
+!blocklist.txt
+!warnlist.txt
+!allow.txt
+!block.txt
+!enabled.txt

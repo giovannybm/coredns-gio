@@ -1,0 +1,31 @@
+.:53 {
+    metadata
+    errors
+    health :8080
+    prometheus {$PROMETHEUS_LISTEN}
+
+    trace zipkin {$ZIPKIN_ENDPOINT} {
+        every {$TRACE_EVERY}
+        service {$TRACE_SERVICE}
+    }
+
+    warnlist {
+        file {$WARNLIST_FILE} text
+        match_subdomains true
+    }
+    dnsaudit {
+        allow {$DNS_ALLOW_FILE}
+        block {$DNS_BLOCKLIST}
+        enabled_file {$DNS_POLICY_ENABLED_FILE}
+        hagezi {$HAGEZI_SOURCE}
+        bootstrap_dns {$HAGEZI_BOOTSTRAP_DNS}
+        local_reload {$DNS_POLICY_RELOAD}
+        hagezi_reload {$HAGEZI_RELOAD}
+        hagezi_at {$HAGEZI_AT}
+        hagezi_timezone {$HAGEZI_TIMEZONE}
+        log {$DNS_AUDIT_LOG}
+    }
+    cache 300
+    loop
+    forward . 1.1.1.1 1.0.0.1
+}

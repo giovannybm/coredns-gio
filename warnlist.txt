@@ -1,0 +1,3 @@
+# Un dominio por línea. Solo genera alertas; no bloquea.
+# Dominio reservado de ejemplo; reemplázalo por tu lista de monitoreo.
+example.org
