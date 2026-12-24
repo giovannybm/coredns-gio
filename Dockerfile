@@ -5,6 +5,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY main.go ./
+COPY adminui/ ./adminui/
 COPY dnsaudit/ ./dnsaudit/
 ARG TARGETOS
 ARG TARGETARCH
@@ -33,6 +34,6 @@ ENV ZIPKIN_ENDPOINT=http://127.0.0.1:9411/api/v2/spans \
     HAGEZI_AT=off \
     HAGEZI_TIMEZONE=UTC \
     DNS_AUDIT_LOG=stdout
-EXPOSE 53/udp 53/tcp 8080/tcp 9153/tcp
+EXPOSE 53/udp 53/tcp 8080/tcp 9153/tcp 8443/tcp
 ENTRYPOINT ["/coredns"]
 CMD ["-conf", "/etc/coredns/Corefile"]

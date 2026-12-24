@@ -189,6 +189,34 @@ Esta compilación incluye `log`, `template` y `hosts` además de los plugins de 
 
 Un Corefile personalizado sustituye la configuración de fábrica. No activa `dnsaudit`, HaGeZi, `warnlist` ni `trace` por el solo hecho de que estén compilados. Para usarlos, copia sus directivas desde el [`Corefile`](Corefile) de fábrica al bloque `.:53` y monta los archivos de política que necesites. Si activas `log` y `dnsaudit` en el mismo bloque recibirás ambos logs.
 
+## Panel HTTPS opcional
+
+El editor está escrito en Go: usa el mismo binario de CoreDNS y sirve HTML sin JavaScript, base de datos ni runtime adicional. PHP necesitaría un intérprete y un servidor o PHP-FPM; Ruby necesitaría el intérprete y un servidor web. Ambos son viables, pero no aportan una ventaja para este panel pequeño en ARM.
+
+Arranca **un segundo contenedor** con la misma imagen, comando `admin` y una interfaz/IP de administración distinta. No hay panel escuchando en el proceso DNS normal. Monta el mismo directorio de configuración en ambos contenedores; debe ser escribible para el panel. El editor modifica `allow.txt`, `block.txt` y `enabled.txt`, valida las listas y guarda con reemplazo atómico. CoreDNS aplica los cambios al siguiente ciclo de recarga. No edita `Corefile`, certificados ni el horario HaGeZi. Los archivos del editor están limitados a 512 KiB cada uno; la lista remota se gestiona por separado.
+
+Variables comunes del contenedor del panel:
+
+| Variable | Ejemplo o valor por defecto |
+| --- | --- |
+| `ADMIN_ORIGIN` | `https://dns-admin.example.test:8443` (URL que usa el navegador, sin barra final ni subruta) |
+| `ADMIN_LISTEN` | `:8443` |
+| `ADMIN_DIR` | `/etc/coredns` (debe contener los tres archivos) |
+| `ADMIN_TLS_CERT` | `/run/admin/tls.crt` (certificado confiable para el cliente o proxy) |
+| `ADMIN_TLS_KEY` | `/run/admin/tls.key` |
+
+**Contraseña:** genera un archivo con `htpasswd -nB -C 12 admin > admin.htpasswd` fuera del repositorio. Monta el archivo junto al certificado y la clave. Usa `ADMIN_AUTH=password` y `ADMIN_PASSWORD_FILE=/run/admin/admin.htpasswd`. El navegador solicita las credenciales mediante HTTP Basic sobre HTTPS. Usa una contraseña larga y única. Restringe `8443/tcp` a tu VLAN de administración.
+
+**OIDC:** usa `ADMIN_AUTH=oidc-proxy` y `ADMIN_PROXY_CLIENT_CA=/run/admin/proxy-ca.crt`. El proxy es el que realiza OIDC y **debe autorizar al grupo de administradores en todas las rutas**. Debe conectar al panel por HTTPS con un certificado cliente emitido por una **CA dedicada solo al proxy** y preservar el `Host` del navegador. El panel rechaza conexiones sin ese certificado; no confía en cabeceras `X-Forwarded-User`. Restringe el puerto del backend a la IP del proxy. Sin proxy OIDC, usa el modo contraseña.
+
+En RouterOS, configura los valores en una lista `envlists=COREDNS_ADMIN` y monta también un directorio separado de certificados (`mountlists=COREDNS_CONFIG,COREDNS_ADMIN_TLS`). Ejemplo, si ya están creadas esa lista y `veth-coredns-admin`:
+
+```routeros
+/container/add name=coredns-admin remote-image=giovannybm/coredns-gio:arm64 interface=veth-coredns-admin root-dir=disk1/coredns-admin cmd=admin mountlists=COREDNS_CONFIG,COREDNS_ADMIN_TLS envlists=COREDNS_ADMIN logging=yes
+```
+
+La imagen usada debe incluir el subcomando `admin`; el ejemplo de GHCR aplica después de publicar esa compilación. No guardes claves, hashes ni listas privadas dentro de la imagen.
+
 ## Desarrollo
 
 ```sh

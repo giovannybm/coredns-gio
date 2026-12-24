@@ -2,7 +2,9 @@ package main
 
 import (
 	"log"
+	"os"
 
+	"coredns-gio/adminui"
 	_ "coredns-gio/dnsaudit"
 	"github.com/coredns/coredns/core/dnsserver"
 	"github.com/coredns/coredns/coremain"
@@ -22,6 +24,12 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "admin" {
+		if len(os.Args) != 2 {
+			log.Fatal("usage: coredns admin")
+		}
+		log.Fatal(adminui.Run())
+	}
 	// Warnlist must run inside metrics and before both policy and cache so
 	// it can observe even blocked or cached queries without deciding the reply.
 	if err := dnsserver.SetDirectives([]string{

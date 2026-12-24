@@ -3,6 +3,8 @@
 !go.mod
 !go.sum
 !main.go
+!adminui/
+!adminui/*.go
 !dnsaudit/
 !dnsaudit/*.go
 !Corefile

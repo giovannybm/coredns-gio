@@ -175,6 +175,12 @@ func readRulesFile(path string) (domains, error) {
 	return rules, nil
 }
 
+// ValidateList checks a manual list using the same parser as the resolver.
+func ValidateList(in io.Reader) error {
+	_, err := parseRules(in)
+	return err
+}
+
 func parseRules(in io.Reader) (domains, error) {
 	rules := make(domains)
 	limited := &io.LimitedReader{R: in, N: maxListBytes + 1}
