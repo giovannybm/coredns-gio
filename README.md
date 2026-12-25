@@ -208,15 +208,38 @@ Variables comunes del contenedor del panel:
 | --- | --- |
 | `ADMIN_ORIGIN` | `https://dns-admin.example.test:8443` (URL que usa el navegador, sin barra final ni subruta) |
 | `ADMIN_LISTEN` | `:8443` |
+| `ADMIN_TRANSPORT` | `tls` por defecto; `proxy-http` si HTTPS termina en un reverse proxy. |
 | `ADMIN_DIR` | `/etc/coredns` (debe contener los tres archivos) |
-| `ADMIN_TLS_CERT` | `/run/admin/tls.crt` (certificado confiable para el cliente o proxy) |
-| `ADMIN_TLS_KEY` | `/run/admin/tls.key` |
+| `ADMIN_TLS_CERT` | `/run/admin/tls.crt` (requerido en modo `tls`) |
+| `ADMIN_TLS_KEY` | `/run/admin/tls.key` (requerido en modo `tls`) |
 
-**Contraseña:** genera un archivo con `htpasswd -nB -C 12 admin > admin.htpasswd` fuera del repositorio. Monta el archivo junto al certificado y la clave. Usa `ADMIN_AUTH=password` y `ADMIN_PASSWORD_FILE=/run/admin/admin.htpasswd`. El navegador solicita las credenciales mediante HTTP Basic sobre HTTPS. Usa una contraseña larga y única. Restringe `8443/tcp` a tu VLAN de administración.
+**Contraseña:** genera un archivo con `htpasswd -nB -C 12 admin > admin.htpasswd` fuera del repositorio. Monta el archivo como secreto del panel. Usa `ADMIN_AUTH=password` y `ADMIN_PASSWORD_FILE=/run/admin/admin.htpasswd`. El navegador solicita las credenciales mediante HTTP Basic sobre HTTPS. Usa una contraseña larga y única. Restringe `8443/tcp` a tu VLAN de administración.
 
-**OIDC:** usa `ADMIN_AUTH=oidc-proxy` y `ADMIN_PROXY_CLIENT_CA=/run/admin/proxy-ca.crt`. El proxy es el que realiza OIDC y **debe autorizar al grupo de administradores en todas las rutas**. Debe conectar al panel por HTTPS con un certificado cliente emitido por una **CA dedicada solo al proxy** y preservar el `Host` del navegador. El panel rechaza conexiones sin ese certificado; no confía en cabeceras `X-Forwarded-User`. Restringe el puerto del backend a la IP del proxy. Sin proxy OIDC, usa el modo contraseña.
+**OIDC:** usa `ADMIN_AUTH=oidc-proxy`. El proxy realiza OIDC y **debe autorizar al grupo de administradores en todas las rutas**. Con `ADMIN_TRANSPORT=tls` el proxy debe conectar al panel con un certificado cliente emitido por una **CA dedicada solo al proxy** (`ADMIN_PROXY_CLIENT_CA=/run/admin/proxy-ca.crt`). El panel no confía en cabeceras `X-Forwarded-User`. Si no tienes un proxy OIDC, usa el modo contraseña.
 
-En RouterOS, configura los valores en una lista `envlists=COREDNS_ADMIN` y monta también un directorio separado de certificados (`mountlists=COREDNS_CONFIG,COREDNS_ADMIN_TLS`). Ejemplo, si ya están creadas esa lista y `veth-coredns-admin`:
+### Certificados gestionados por tu reverse proxy
+
+Con `ADMIN_TRANSPORT=proxy-http` **no configures `ADMIN_TLS_CERT` ni `ADMIN_TLS_KEY`**. El navegador sigue usando HTTPS, pero el proxy se conecta al panel por HTTP en una red de administración aislada o un túnel privado. Define:
+
+```dotenv
+ADMIN_TRANSPORT=proxy-http
+ADMIN_ORIGIN=https://dns-admin.example.test
+ADMIN_TRUSTED_PROXY_IP=192.0.2.20
+ADMIN_PROXY_TOKEN_FILE=/run/admin/proxy.token
+```
+
+`ADMIN_TRUSTED_PROXY_IP` es la IP de origen de la conexión al backend (la que ve el MikroTik después de NAT, si hay NAT). Genera el secreto con `openssl rand -hex 32` y monta el archivo `proxy.token` solo en el panel; configura el mismo valor en el proxy. El proxy debe preservar `Host`, **sobrescribir** `X-Forwarded-Proto` con `https` y sobrescribir `X-CoreDNS-Admin-Proxy-Token` con el secreto. No reenvíes cabeceras de ese nombre aportadas por el cliente. Por ejemplo, dentro del `location /` de un servidor HTTPS en Nginx:
+
+```nginx
+proxy_set_header Host $http_host;
+proxy_set_header X-Forwarded-Proto https;
+proxy_set_header X-CoreDNS-Admin-Proxy-Token "REEMPLAZAR_POR_EL_SECRETO";
+proxy_pass http://172.28.53.3:8443;
+```
+
+Con `ADMIN_AUTH=password`, el panel sigue solicitando contraseña. Con `ADMIN_AUTH=oidc-proxy`, protege **todo** el `location /` con el control de acceso del proxy antes de reenviar. El secreto no cifra el tramo HTTP. Restringe el puerto del backend a la IP del proxy y usa TLS mutuo si no puedes confiar en el tramo de red.
+
+En RouterOS, configura los valores en una lista `envlists=COREDNS_ADMIN` y monta también un directorio separado para los secretos (`mountlists=COREDNS_CONFIG,COREDNS_ADMIN_TLS`). Ejemplo, si ya están creadas esa lista y `veth-coredns-admin`:
 
 ```routeros
 /container/add name=coredns-admin remote-image=giovannybm/coredns-gio:arm64 interface=veth-coredns-admin root-dir=disk1/coredns-admin cmd=admin mountlists=COREDNS_CONFIG,COREDNS_ADMIN_TLS envlists=COREDNS_ADMIN logging=yes

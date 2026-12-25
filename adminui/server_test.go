@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -71,6 +72,54 @@ func TestEditorSecurityAndSave(t *testing.T) {
 		if data, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(data) != want {
 			t.Errorf("%s = %q (%v); want %q", name, data, err, want)
 		}
+	}
+}
+
+func TestHTTPBackendRequiresTrustedProxy(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "enabled.txt"), []byte("true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	e := &editor{root: root, host: "admin.example.test", origin: "https://admin.example.test",
+		proxyIP: netip.MustParseAddr("192.0.2.20"), proxyToken: strings.Repeat("a", 64)}
+	for _, tc := range []struct {
+		name, peer, proto, token, origin string
+		duplicate                        bool
+		status                           int
+	}{
+		{"wrong source", "192.0.2.21:1234", "https", e.proxyToken, e.origin, false, 403},
+		{"wrong token", "192.0.2.20:1234", "https", "wrong", e.origin, false, 403},
+		{"insecure frontend", "192.0.2.20:1234", "http", e.proxyToken, e.origin, false, 403},
+		{"duplicate header", "192.0.2.20:1234", "https", e.proxyToken, e.origin, true, 403},
+		{"cross origin", "192.0.2.20:1234", "https", e.proxyToken, "https://other.example.test", false, 403},
+		{"trusted proxy", "[::ffff:192.0.2.20]:1234", "https", e.proxyToken, e.origin, false, 303},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			form := url.Values{"file": {"enabled.txt"}, "content": {"false"}, "revision": {revision([]byte("true\n"))}}
+			r := httptest.NewRequest(http.MethodPost, "http://"+e.host+"/save", strings.NewReader(form.Encode()))
+			r.RemoteAddr = tc.peer
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			r.Header.Set("Origin", tc.origin)
+			r.Header.Set("X-Forwarded-For", "192.0.2.20") // Must not substitute for the transport peer.
+			r.Header.Set("X-Forwarded-Proto", tc.proto)
+			r.Header.Set(proxyTokenHeader, tc.token)
+			if tc.duplicate {
+				r.Header.Add(proxyTokenHeader, tc.token)
+			}
+			w := httptest.NewRecorder()
+			e.ServeHTTP(w, r)
+			if w.Code != tc.status {
+				t.Errorf("status = %d; want %d; %s", w.Code, tc.status, w.Body.String())
+			}
+		})
+	}
+	if data, err := e.read("enabled.txt"); err != nil || string(data) != "false\n" {
+		t.Fatalf("configured proxy did not persist the update: %q (%v)", data, err)
 	}
 }
 

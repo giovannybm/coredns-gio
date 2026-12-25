@@ -1,4 +1,4 @@
-// Package adminui serves the optional HTTPS policy editor.
+// Package adminui serves the optional policy editor over TLS or behind a trusted proxy.
 package adminui
 
 import (
@@ -8,11 +8,13 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"fmt"
 	"html/template"
 	"io"
 	"log"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -25,7 +27,10 @@ import (
 	"golang.org/x/time/rate"
 )
 
-const maxText = 512 << 10
+const (
+	maxText          = 512 << 10
+	proxyTokenHeader = "X-CoreDNS-Admin-Proxy-Token"
+)
 
 var allowedFiles = []string{"allow.txt", "block.txt", "enabled.txt"}
 
@@ -35,21 +40,33 @@ type editor struct {
 	user         string
 	hash         []byte
 	attempts     *rate.Limiter
+	proxyIP      netip.Addr // valid only in proxy-http mode
+	proxyToken   string
 	mu           sync.Mutex // serialize compare-and-swap updates from this editor
 }
 
-// Run starts HTTPS; it is only called by the explicit `admin` subcommand.
+// Run starts the editor only when the explicit `admin` subcommand is used.
 func Run() error {
 	u, err := url.Parse(os.Getenv("ADMIN_ORIGIN"))
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
 		return fmt.Errorf("ADMIN_ORIGIN must be an HTTPS origin (no path), e.g. https://admin.example.test:8443")
 	}
-	cert, err := tls.LoadX509KeyPair(os.Getenv("ADMIN_TLS_CERT"), os.Getenv("ADMIN_TLS_KEY"))
-	if err != nil {
-		return fmt.Errorf("configure ADMIN_TLS_CERT and ADMIN_TLS_KEY: %w", err)
-	}
-	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
 	ui := &editor{origin: u.String(), host: u.Host, attempts: rate.NewLimiter(4, 8)}
+	var tlsConfig *tls.Config
+	switch os.Getenv("ADMIN_TRANSPORT") {
+	case "", "tls":
+		cert, err := tls.LoadX509KeyPair(os.Getenv("ADMIN_TLS_CERT"), os.Getenv("ADMIN_TLS_KEY"))
+		if err != nil {
+			return fmt.Errorf("configure ADMIN_TLS_CERT and ADMIN_TLS_KEY: %w", err)
+		}
+		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
+	case "proxy-http":
+		if err := ui.configureProxyHTTP(); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("ADMIN_TRANSPORT must be tls or proxy-http")
+	}
 	switch mode := os.Getenv("ADMIN_AUTH"); mode {
 	case "password":
 		data, err := os.ReadFile(os.Getenv("ADMIN_PASSWORD_FILE"))
@@ -63,6 +80,9 @@ func Run() error {
 		}
 		ui.user, ui.hash = user, []byte(hash)
 	case "oidc-proxy":
+		if ui.proxyIP.IsValid() {
+			break // The HTTPS proxy authorizes users and authenticates its HTTP hop.
+		}
 		pem, err := os.ReadFile(os.Getenv("ADMIN_PROXY_CLIENT_CA"))
 		if err != nil {
 			return fmt.Errorf("read ADMIN_PROXY_CLIENT_CA: %w", err)
@@ -101,8 +121,47 @@ func Run() error {
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second,
 	}
-	log.Printf("policy editor listening on %s", addr)
+	if ui.proxyIP.IsValid() {
+		log.Printf("policy editor listening on %s (HTTP, trusted proxy %s)", addr, ui.proxyIP)
+		return server.ListenAndServe()
+	}
+	log.Printf("policy editor listening on %s (HTTPS)", addr)
 	return server.ListenAndServeTLS("", "")
+}
+
+func (e *editor) configureProxyHTTP() error {
+	ip, err := netip.ParseAddr(os.Getenv("ADMIN_TRUSTED_PROXY_IP"))
+	if err != nil || ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() {
+		return fmt.Errorf("ADMIN_TRUSTED_PROXY_IP must be the proxy's source IP as seen by the panel")
+	}
+	f, err := os.Open(os.Getenv("ADMIN_PROXY_TOKEN_FILE"))
+	if err != nil {
+		return fmt.Errorf("read ADMIN_PROXY_TOKEN_FILE: %w", err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 129))
+	if err != nil {
+		return err
+	}
+	token := strings.TrimSpace(string(data))
+	if len(token) != 64 || len(data) > 128 {
+		return fmt.Errorf("ADMIN_PROXY_TOKEN_FILE must contain 64 hexadecimal characters")
+	}
+	if _, err := hex.DecodeString(token); err != nil {
+		return fmt.Errorf("ADMIN_PROXY_TOKEN_FILE must contain 64 hexadecimal characters")
+	}
+	e.proxyIP, e.proxyToken = ip.Unmap(), token
+	return nil
+}
+
+func (e *editor) fromTrustedProxy(r *http.Request) bool {
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil || peer.Addr().Unmap() != e.proxyIP {
+		return false
+	}
+	proto, token := r.Header.Values("X-Forwarded-Proto"), r.Header.Values(proxyTokenHeader)
+	return len(proto) == 1 && proto[0] == "https" && len(token) == 1 &&
+		subtle.ConstantTimeCompare([]byte(e.proxyToken), []byte(token[0])) == 1
 }
 
 func (e *editor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -110,7 +169,11 @@ func (e *editor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	if r.TLS == nil || !strings.EqualFold(e.host, r.Host) {
+	if e.proxyIP.IsValid() && !e.fromTrustedProxy(r) {
+		http.Error(w, "Se requiere el proxy configurado", http.StatusForbidden)
+		return
+	}
+	if (!e.proxyIP.IsValid() && r.TLS == nil) || !strings.EqualFold(e.host, r.Host) {
 		http.Error(w, "HTTPS host not configured", http.StatusMisdirectedRequest)
 		return
 	}
@@ -132,8 +195,8 @@ func (e *editor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *editor) authorized(w http.ResponseWriter, r *http.Request) bool {
-	if e.hash == nil { // The only alternative to password is a verified proxy certificate.
-		if len(r.TLS.VerifiedChains) != 0 {
+	if e.hash == nil { // The proxy must authorize the user before forwarding.
+		if e.proxyIP.IsValid() && e.fromTrustedProxy(r) || r.TLS != nil && len(r.TLS.VerifiedChains) != 0 {
 			return true
 		}
 		http.Error(w, "Se requiere el certificado del proxy", http.StatusForbidden)
