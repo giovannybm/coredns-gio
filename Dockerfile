@@ -4,7 +4,7 @@ FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY main.go ./
+COPY main.go healthcheck.go ./
 COPY adminui/ ./adminui/
 COPY dnsaudit/ ./dnsaudit/
 ARG TARGETOS
@@ -15,7 +15,10 @@ RUN set -eu; \
     CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" \
     go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/coredns .
 
+# RouterOS runs configured healthcheck-cmd through /bin/sh.
+FROM busybox:1.37.0-musl AS health-shell
 FROM scratch
+COPY --from=health-shell /bin/busybox /bin/sh
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/coredns /coredns
 COPY Corefile allow.txt block.txt enabled.txt warnlist.txt blocklist.txt /etc/coredns/

@@ -106,6 +106,19 @@ O usa `HAGEZI_AT=03:30` y `HAGEZI_TIMEZONE=America/Bogota` si el `Corefile` usa 
 
 6. Anuncia `172.28.53.2` como DNS en la configuración DHCP de las redes que quieras observar y renueva los leases. Si entregas un segundo DNS, también debe aplicar la misma política o algunos clientes podrán saltarse el bloqueo. Si los clientes consultan al DNS del router y el router reenvía las consultas, CoreDNS verá la IP del router, no las de los clientes. DNS cifrado de los dispositivos, VPN, otros resolvers y cachés locales pueden dejar consultas fuera del registro. Revisa también qué DNS anuncias por IPv6 si lo usas.
 
+## Health check del contenedor DNS
+
+El `Corefile` de fábrica declara `health :8080`. Si montas uno propio, añade esa directiva una sola vez, por ejemplo dentro de `.:53`. La imagen incluye `/coredns healthcheck`, que consulta `http://127.0.0.1:8080/health` desde dentro del contenedor y devuelve código `0` solamente si obtiene HTTP 200 con `OK`. Si elegiste otro puerto, indícalo como argumento: `/coredns healthcheck 8081`.
+
+En RouterOS con soporte de [health checks de contenedor](https://manual.mikrotik.com/docs/containers/#healthcheck), configura la sonda solo en el contenedor DNS, sin cambiar su `cmd` de arranque. RouterOS usa `/bin/sh` para ejecutar `healthcheck-cmd`; la imagen incluye como shell el binario estático de la [imagen oficial BusyBox musl](https://hub.docker.com/_/busybox) ([fuente de BusyBox 1.37.0](https://busybox.net/downloads/busybox-1.37.0.tar.bz2)). Si aparece `execvp: '/bin/sh': No such file or directory`, recrea el contenedor con una imagen que incluya este cambio. Sustituye `coredns` por el nombre de tu contenedor:
+
+```routeros
+/container/set coredns healthcheck-cmd="/coredns healthcheck" healthcheck-interval=00:00:30 healthcheck-timeout=00:00:05 healthcheck-retries=3
+/container/print proplist=name,healthcheck-status
+```
+
+No hace falta exponer `8080` fuera del contenedor para esta prueba. La sonda indica si el proceso está vivo; monitoriza una consulta DNS adicional si también quieres detectar fallos del upstream. El contenedor `admin` no debe usar esta sonda.
+
 ## Conectar con un stack existente
 
 No se instala ningún servicio adicional. Define las variables con `/container/envs/add list=COREDNS key=... value=...` y asigna `envlists=COREDNS` al contenedor. En Docker puedes copiar [`.env.example`](.env.example) y pasarlo con `--env-file archivo.env` (`CLAVE=valor` por línea). Reinicia CoreDNS para aplicar cambios.

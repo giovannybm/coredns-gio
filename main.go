@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"os"
 
@@ -29,6 +30,13 @@ func main() {
 			log.Fatal("usage: coredns admin")
 		}
 		log.Fatal(adminui.Run())
+	}
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		if err := runHealthcheck(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println("OK")
+		return
 	}
 	// Warnlist must run inside metrics and before both policy and cache so
 	// it can observe even blocked or cached queries without deciding the reply.
