@@ -35,8 +35,16 @@ var (
 		Name: "coredns_dnsaudit_hagezi_next_reload_timestamp_seconds",
 		Help: "Unix time of the next scheduled daily HaGeZi refresh; zero if not scheduled.",
 	})
+	logDropped = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "coredns_dnsaudit_log_dropped_total",
+		Help: "Number of DNS audit log events dropped because the async output queue was full.",
+	})
+	logErrors = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "coredns_dnsaudit_log_errors_total",
+		Help: "Number of failed DNS audit log deliveries to a remote sink.",
+	})
 )
 
 func init() {
-	prometheus.MustRegister(blockedQueries, policyMatches, policyEnabled, ruleCount, reloads, lastReload, hageziIndexBytes, nextHaGeZiReload)
+	prometheus.MustRegister(blockedQueries, policyMatches, policyEnabled, ruleCount, reloads, lastReload, hageziIndexBytes, nextHaGeZiReload, logDropped, logErrors)
 }

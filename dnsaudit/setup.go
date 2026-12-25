@@ -2,6 +2,7 @@ package dnsaudit
 
 import (
 	"context"
+	"io"
 	"net/netip"
 	"net/url"
 	"os"
@@ -31,7 +32,7 @@ func setup(c *caddy.Controller) error {
 	}
 	p := &policy{}
 	a := &audit{policy: p, out: os.Stdout}
-	var file *os.File
+	var sinkCloser io.Closer
 	var stop context.CancelFunc
 	var workers sync.WaitGroup
 	client := newListClient(o.bootstrap)
@@ -45,14 +46,12 @@ func setup(c *caddy.Controller) error {
 		if err := p.reloadLocal(o.allow, o.block); err != nil {
 			return plugin.Error(name, err)
 		}
-		if o.output != "stdout" {
-			var err error
-			file, err = os.OpenFile(o.output, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
-			if err != nil {
-				return plugin.Error(name, err)
-			}
-			a.out = file
+		out, closer, err := openLogSink(o.output)
+		if err != nil {
+			return plugin.Error(name, err)
 		}
+		a.out = out
+		sinkCloser = closer
 		ctx, cancel := context.WithCancel(context.Background())
 		stop = cancel
 		ruleCount.WithLabelValues("hagezi").Set(0)
@@ -120,8 +119,8 @@ func setup(c *caddy.Controller) error {
 			workers.Wait()
 		}
 		client.CloseIdleConnections()
-		if file != nil {
-			return file.Close()
+		if sinkCloser != nil {
+			return sinkCloser.Close()
 		}
 		return nil
 	})
@@ -200,8 +199,8 @@ func parseOptions(c *caddy.Controller) (options, error) {
 	if c.Next() {
 		return o, c.Err("only one dnsaudit directive is supported per server block")
 	}
-	if o.output != "stdout" && !filepath.IsAbs(o.output) {
-		return o, c.Err("log destination must be stdout or an absolute file path")
+	if err := validateLogOutput(o.output); err != nil {
+		return o, c.Err(err.Error())
 	}
 	if o.hagezi != "off" && !filepath.IsAbs(o.hagezi) {
 		u, err := url.Parse(o.hagezi)
@@ -218,7 +217,11 @@ func parseOptions(c *caddy.Controller) (options, error) {
 		if !filepath.IsAbs(o.hageziCache) {
 			return o, c.Err("hagezi_cache must be an absolute path or off")
 		}
-		for _, path := range []string{o.allow, o.block, o.enabledFile, o.hagezi, o.output, c.File()} {
+		paths := []string{o.allow, o.block, o.enabledFile, o.hagezi, c.File()}
+		if filepath.IsAbs(o.output) {
+			paths = append(paths, o.output)
+		}
+		for _, path := range paths {
 			if abs, err := filepath.Abs(path); err == nil && abs == filepath.Clean(o.hageziCache) {
 				return o, c.Err("hagezi_cache must not overwrite a configuration, list or log file")
 			}

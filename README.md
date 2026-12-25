@@ -129,7 +129,7 @@ No se instala ningún servicio adicional. Define las variables con `/container/e
 | `TRACE_EVERY` | `100` | Exporta una de cada N consultas; `1` exporta todas y `0` desactiva el muestreo. |
 | `TRACE_SERVICE` | `coredns-mikrotik` | Nombre del servicio que verás en las trazas. |
 | `PROMETHEUS_LISTEN` | `:9153` | Dirección local que escucha en CoreDNS. No es la URL de tu Prometheus. |
-| `DNS_AUDIT_LOG` | `stdout` | `stdout` para reenvío de RouterOS, o una ruta absoluta como `/var/log/coredns/queries.jsonl`. |
+| `DNS_AUDIT_LOG` | `stdout` | `stdout`, `off`, ruta absoluta (`/var/log/coredns/queries.jsonl`), `syslog://host:port` (UDP RFC3164) o URL HTTP/HTTPS (`http://.../insert/jsonline` para VictoriaLogs). |
 | `DNS_ALLOW_FILE` | `/etc/coredns/allow.txt` | Excepciones que tienen prioridad. |
 | `DNS_BLOCKLIST` | `/etc/coredns/block.txt` | Lista de bloqueos manuales. |
 | `DNS_POLICY_ENABLED_FILE` | `/etc/coredns/enabled.txt` | Interruptor `true`/`false` del bloqueo. |
@@ -176,6 +176,8 @@ Busca el servicio `coredns-mikrotik` en tu backend de trazas; si la consulta se 
 
 Cada línea incluye `qname`, `client_ip`, `decision`, `rule`, `rcode`, `qtype` y `duration_us`. Elige la salida que ya ingiere tu colector:
 
+- **Directo desde CoreDNS por Syslog UDP:** usa `log syslog://10.0.0.10:1514` dentro de `dnsaudit` (o `DNS_AUDIT_LOG=syslog://10.0.0.10:1514`). Envía cada evento JSON en formato RFC3164 de forma asíncrona (cola acotada en memoria para no bloquear consultas DNS) sin pasar por el log de RouterOS. Puedes dejar `logging=no` en el contenedor.
+- **Directo desde CoreDNS a VictoriaLogs HTTP:** usa `log http://10.0.0.10:9428/insert/jsonline` (o `https://...`). Envía lotes JSON lines asíncronos con las cabeceras `VL-Time-Field: ts`, `VL-Msg-Field: qname` y `VL-Stream-Fields: event,policy_source` (si no las sobrescribes en la query string). Las pérdidas por cola llena y errores de envío se exponen en `coredns_dnsaudit_log_dropped_total` y `coredns_dnsaudit_log_errors_total`.
 - **Archivo:** usa `DNS_AUDIT_LOG=/var/log/coredns/queries.jsonl` y monta un directorio escribible en `/var/log/coredns`. CoreDNS añade eventos al archivo. Tu colector tiene que poder leer ese volumen: guardar el archivo en MikroTik no lo hace visible en un pod remoto. Configura rotación y retención externas; si renombras el archivo, reinicia CoreDNS para que abra el nuevo.
 - **Stdout:** deja `DNS_AUDIT_LOG=stdout` y `logging=yes`. Si tu colector existente acepta syslog, RouterOS puede reenviar el topic `container`. Ejemplo con la dirección de documentación `192.0.2.20:1514/udp` (sustitúyela por la de tu receptor):
 
