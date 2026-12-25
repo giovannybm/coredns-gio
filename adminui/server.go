@@ -40,8 +40,9 @@ type editor struct {
 	user         string
 	hash         []byte
 	attempts     *rate.Limiter
-	proxyIP      netip.Addr // valid only in proxy-http mode
+	proxyIP      netip.Addr // valid only when using an HTTP backend
 	proxyToken   string
+	routerOS     bool       // built-in RouterOS proxy cannot set a custom token header
 	mu           sync.Mutex // serialize compare-and-swap updates from this editor
 }
 
@@ -53,21 +54,26 @@ func Run() error {
 	}
 	ui := &editor{origin: u.String(), host: u.Host, attempts: rate.NewLimiter(4, 8)}
 	var tlsConfig *tls.Config
-	switch os.Getenv("ADMIN_TRANSPORT") {
+	switch transport := os.Getenv("ADMIN_TRANSPORT"); transport {
 	case "", "tls":
 		cert, err := tls.LoadX509KeyPair(os.Getenv("ADMIN_TLS_CERT"), os.Getenv("ADMIN_TLS_KEY"))
 		if err != nil {
 			return fmt.Errorf("configure ADMIN_TLS_CERT and ADMIN_TLS_KEY: %w", err)
 		}
 		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
-	case "proxy-http":
+	case "proxy-http", "routeros-http":
+		ui.routerOS = transport == "routeros-http"
 		if err := ui.configureProxyHTTP(); err != nil {
 			return err
 		}
 	default:
-		return fmt.Errorf("ADMIN_TRANSPORT must be tls or proxy-http")
+		return fmt.Errorf("ADMIN_TRANSPORT must be tls, proxy-http or routeros-http")
 	}
-	switch mode := os.Getenv("ADMIN_AUTH"); mode {
+	mode := os.Getenv("ADMIN_AUTH")
+	if ui.routerOS && mode != "password" {
+		return fmt.Errorf("routeros-http requires ADMIN_AUTH=password")
+	}
+	switch mode {
 	case "password":
 		data, err := os.ReadFile(os.Getenv("ADMIN_PASSWORD_FILE"))
 		if err != nil {
@@ -134,6 +140,10 @@ func (e *editor) configureProxyHTTP() error {
 	if err != nil || ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() {
 		return fmt.Errorf("ADMIN_TRUSTED_PROXY_IP must be the proxy's source IP as seen by the panel")
 	}
+	e.proxyIP = ip.Unmap()
+	if e.routerOS {
+		return nil
+	}
 	f, err := os.Open(os.Getenv("ADMIN_PROXY_TOKEN_FILE"))
 	if err != nil {
 		return fmt.Errorf("read ADMIN_PROXY_TOKEN_FILE: %w", err)
@@ -150,7 +160,7 @@ func (e *editor) configureProxyHTTP() error {
 	if _, err := hex.DecodeString(token); err != nil {
 		return fmt.Errorf("ADMIN_PROXY_TOKEN_FILE must contain 64 hexadecimal characters")
 	}
-	e.proxyIP, e.proxyToken = ip.Unmap(), token
+	e.proxyToken = token
 	return nil
 }
 
@@ -158,6 +168,9 @@ func (e *editor) fromTrustedProxy(r *http.Request) bool {
 	peer, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil || peer.Addr().Unmap() != e.proxyIP {
 		return false
+	}
+	if e.routerOS {
+		return true // RouterOS terminates HTTPS, and the editor separately requires a password.
 	}
 	proto, token := r.Header.Values("X-Forwarded-Proto"), r.Header.Values(proxyTokenHeader)
 	return len(proto) == 1 && proto[0] == "https" && len(token) == 1 &&
@@ -196,7 +209,7 @@ func (e *editor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (e *editor) authorized(w http.ResponseWriter, r *http.Request) bool {
 	if e.hash == nil { // The proxy must authorize the user before forwarding.
-		if e.proxyIP.IsValid() && e.fromTrustedProxy(r) || r.TLS != nil && len(r.TLS.VerifiedChains) != 0 {
+		if !e.routerOS && (e.proxyIP.IsValid() && e.fromTrustedProxy(r) || r.TLS != nil && len(r.TLS.VerifiedChains) != 0) {
 			return true
 		}
 		http.Error(w, "Se requiere el certificado del proxy", http.StatusForbidden)

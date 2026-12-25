@@ -123,6 +123,59 @@ func TestHTTPBackendRequiresTrustedProxy(t *testing.T) {
 	}
 }
 
+func TestRouterOSModeAcceptsOnlyRouterWithPassword(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "enabled.txt"), []byte("true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	hash, err := bcrypt.GenerateFromPassword([]byte("router-test-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ADMIN_TRUSTED_PROXY_IP", "192.0.2.1")
+	t.Setenv("ADMIN_PROXY_TOKEN_FILE", "")
+	e := &editor{root: root, host: "admin.example.test", origin: "https://admin.example.test", routerOS: true,
+		user: "admin", hash: hash, attempts: rate.NewLimiter(rate.Inf, 1)}
+	if err := e.configureProxyHTTP(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		peer, password string
+		status         int
+	}{
+		{"192.0.2.2:1234", "router-test-password", http.StatusForbidden},
+		{"192.0.2.1:1234", "", http.StatusUnauthorized},
+		{"192.0.2.1:1234", "wrong", http.StatusUnauthorized},
+		{"192.0.2.1:1234", "router-test-password", http.StatusOK},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "http://"+e.host+"/", nil)
+		r.RemoteAddr = tc.peer
+		if tc.password != "" {
+			r.SetBasicAuth("admin", tc.password)
+		}
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Errorf("peer %s: status = %d, want %d", tc.peer, w.Code, tc.status)
+		}
+	}
+}
+
+func TestRouterOSModeRejectsDelegatedAuth(t *testing.T) {
+	t.Setenv("ADMIN_ORIGIN", "https://admin.example.test")
+	t.Setenv("ADMIN_TRANSPORT", "routeros-http")
+	t.Setenv("ADMIN_TRUSTED_PROXY_IP", "192.0.2.1")
+	t.Setenv("ADMIN_AUTH", "oidc-proxy")
+	if err := Run(); err == nil || !strings.Contains(err.Error(), "requires ADMIN_AUTH=password") {
+		t.Fatalf("expected auth configuration error, got %v", err)
+	}
+}
+
 func TestProxyModeRejectsSpoofedHeaders(t *testing.T) {
 	e := &editor{}
 	r := httptest.NewRequest(http.MethodGet, "https://admin.example.test/", nil)

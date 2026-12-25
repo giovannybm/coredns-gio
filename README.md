@@ -208,7 +208,7 @@ Variables comunes del contenedor del panel:
 | --- | --- |
 | `ADMIN_ORIGIN` | `https://dns-admin.example.test:8443` (URL que usa el navegador, sin barra final ni subruta) |
 | `ADMIN_LISTEN` | `:8443` |
-| `ADMIN_TRANSPORT` | `tls` por defecto; `proxy-http` si HTTPS termina en un reverse proxy. |
+| `ADMIN_TRANSPORT` | `tls` por defecto; `proxy-http` para un proxy con token, o `routeros-http` para `/ip/reverse-proxy` de MikroTik. |
 | `ADMIN_DIR` | `/etc/coredns` (debe contener los tres archivos) |
 | `ADMIN_TLS_CERT` | `/run/admin/tls.crt` (requerido en modo `tls`) |
 | `ADMIN_TLS_KEY` | `/run/admin/tls.key` (requerido en modo `tls`) |
@@ -238,6 +238,26 @@ proxy_pass http://172.28.53.3:8443;
 ```
 
 Con `ADMIN_AUTH=password`, el panel sigue solicitando contraseña. Con `ADMIN_AUTH=oidc-proxy`, protege **todo** el `location /` con el control de acceso del proxy antes de reenviar. El secreto no cifra el tramo HTTP. Restringe el puerto del backend a la IP del proxy y usa TLS mutuo si no puedes confiar en el tramo de red.
+
+### Reverse proxy nativo de RouterOS
+
+Para [`/ip/reverse-proxy`](https://manual.mikrotik.com/docs/network-management/proxy/reverse-proxy/), usa `routeros-http`; este proxy conserva `Host`, pero no necesita agregar un token personalizado. Este modo **exige contraseña** y no permite delegar la autenticación a OIDC. No requiere `ADMIN_PROXY_TOKEN_FILE`, `ADMIN_TLS_CERT` ni `ADMIN_TLS_KEY` dentro del contenedor. Ejemplo de variables:
+
+```dotenv
+ADMIN_TRANSPORT=routeros-http
+ADMIN_AUTH=password
+ADMIN_ORIGIN=https://dns-admin.example.test
+ADMIN_TRUSTED_PROXY_IP=172.28.53.1
+ADMIN_PASSWORD_FILE=/run/admin/admin.htpasswd
+```
+
+En el ejemplo, `172.28.53.1` es la IP del router hacia la red del panel, `172.28.53.3` es el panel, y `dns-admin` es el certificado importado en RouterOS. Usa tu dominio, tus IPs y el nombre real de tu certificado:
+
+```routeros
+/ip/reverse-proxy/add sni=dns-admin.example.test ip-address=172.28.53.3 port=8443 certificate=dns-admin
+```
+
+Abre la URL HTTPS del router, no `http://172.28.53.3:8443`. Restringe el backend HTTP al router en una subred de administración aislada, sin NAT que haga parecer a otros clientes originados en el router. Restringe también la URL HTTPS a tu red de administración o VPN: el tramo router–panel no está cifrado.
 
 En RouterOS, configura los valores en una lista `envlists=COREDNS_ADMIN` y monta también un directorio separado para los secretos (`mountlists=COREDNS_CONFIG,COREDNS_ADMIN_TLS`). Ejemplo, si ya están creadas esa lista y `veth-coredns-admin`:
 
